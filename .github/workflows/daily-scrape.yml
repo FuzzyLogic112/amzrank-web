@@ -3,7 +3,8 @@ name: 每日抓取
 # ⚠️ 实验性：Amazon 对数据中心 IP 的反爬很凶，GitHub Actions runner 用的是
 #    Azure 数据中心 IP，很可能被验证码或 503 挡住。本地跑之所以能通，是因为
 #    住宅 IP + --profile 持久化浏览器配置，这两样 runner 都给不了。
-#    先跑起来看结果；如果稳定被拦，就删掉这个文件回到本地定时任务。
+#    抓取器侧已经内置「换浏览器上下文 + 退避」重试，能吃掉大部分偶发拦截；
+#    如果连重试都稳定失败，再删掉这个文件回到本地定时任务。
 
 on:
   schedule:
@@ -92,8 +93,9 @@ jobs:
         run: |
           echo "### 抓取失败" >> $GITHUB_STEP_SUMMARY
           if grep -qiE "captcha|验证码|robot|503|Service Unavailable|Sorry, we just need" run.log 2>/dev/null; then
-            echo "日志里出现验证码 / 503 特征 —— **基本可以确认是 Amazon 拦了数据中心 IP**。" >> $GITHUB_STEP_SUMMARY
+            echo "日志里出现验证码 / 503 特征 —— **重试若干轮之后仍被 Amazon 拦住数据中心 IP**。" >> $GITHUB_STEP_SUMMARY
             echo "" >> $GITHUB_STEP_SUMMARY
+            echo "抓取器已经换过几套浏览器上下文并退避重试，这都过不去，说明当天拦得比较死。" >> $GITHUB_STEP_SUMMARY
             echo "两条路：① 删掉本 workflow，回到本地定时任务；② 让 runner 走住宅代理出网。" >> $GITHUB_STEP_SUMMARY
           else
             echo "不是典型的反爬特征，看下面的日志排查。" >> $GITHUB_STEP_SUMMARY

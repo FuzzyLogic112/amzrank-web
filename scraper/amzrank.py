@@ -83,8 +83,21 @@ ITEMS_PER_PAGE = 50
 # ----------------------------------------------------------------------------
 # 页面内提取脚本：只取原始字符串，解析全部交给 Python（各站格式差异大）
 # ----------------------------------------------------------------------------
-JS_EXTRACT = r"""
-() => [...document.querySelectorAll('[id^="gridItemRoot"], .zg-grid-general-faceout')].map(it => {
+ITEM_SEL = '[id^="gridItemRoot"], .zg-grid-general-faceout'
+
+# 同一个商品会被这两个选择器各命中一次：外层 #gridItemRoot 里套着内层
+# .zg-grid-general-faceout。排名徽标只在外层，内层那份缺 rank 本来就会被丢掉，
+# 看着没事；真正要命的是滚动懒加载靠节点数判断「加载够了没」——30 条被数成
+# 60 条，于是停在一半，每天都只拿到该有的一半数据。
+# 所以：祖先已经命中的节点，不再单独算一次。
+JS_ITEMS = (
+    "[...document.querySelectorAll('{sel}')]"
+    ".filter(el => !(el.parentElement && el.parentElement.closest('{sel}')))"
+).format(sel=ITEM_SEL)
+
+JS_COUNT = "() => " + JS_ITEMS + ".length"
+
+JS_EXTRACT = "() => " + JS_ITEMS + r""".map(it => {
   const t = s => { const e = it.querySelector(s); return e ? e.innerText.trim() : null; };
   const reviewHref = it.querySelector('a[href*="/product-reviews/"]');
   const anyHref    = it.querySelector('a.a-link-normal');
@@ -104,6 +117,19 @@ JS_EXTRACT = r"""
 CAPTCHA_JS = """
 () => !!document.querySelector('form[action*="validateCaptcha"], #captchacharacters')
 """
+
+# 撞验证码后再试几轮，以及每轮之前等多少秒。
+# 数据中心 IP 上验证码是概率事件而非必然：换一套干净的浏览器上下文、隔开几十秒
+# 再来一次，往往就过了。间隔必须拉开——连着重试等于直说这是脚本。
+CAPTCHA_RETRIES = 3
+CAPTCHA_BACKOFF = (30, 90, 180)
+
+# navigator.webdriver = true 是最容易被查到的自动化标记，关掉它。
+LAUNCH_ARGS = ["--disable-blink-features=AutomationControlled"]
+
+
+class CaptchaError(RuntimeError):
+    """撞上验证码。和「类目 slug 不存在」这种重试也没用的失败区分开。"""
 
 
 # ----------------------------------------------------------------------------
@@ -205,17 +231,21 @@ def build_url(site_cfg, list_key, category, page):
     return base if page == 1 else f"{base}?ie=UTF8&pg={page}"
 
 
-def scroll_until_loaded(page, expected, max_rounds=30, quiet_rounds=3, verbose=True):
+def scroll_until_loaded(page, expected, max_rounds=30, quiet_rounds=6, verbose=True):
     """
     榜单页首屏只渲染约 30 条，其余靠滚动懒加载。
     注意：page.evaluate('window.scrollTo(0, ...)') 常常触发不了加载，
     必须用真实滚轮事件（mouse.wheel），并给页面留出请求时间。
+
+    「留出请求时间」是字面意思：滚到底之后那一批请求要一两秒才回来，原来只等
+    3 轮 × 700ms 就判定加载完了，于是每页稳定停在 30 条（该有 50 条）。宁可多等
+    几轮——没到 expected 之前的「静默」大概率是还在路上，不是真的没有了。
     """
-    count = lambda: page.evaluate('() => document.querySelectorAll(\'[id^="gridItemRoot"], .zg-grid-general-faceout\').length')
+    count = lambda: page.evaluate(JS_COUNT)
     prev, quiet = count(), 0
     for _ in range(max_rounds):
         page.mouse.wheel(0, 4000)
-        page.wait_for_timeout(700)
+        page.wait_for_timeout(900)
         cur = count()
         if cur >= expected:
             page.wait_for_timeout(500)
@@ -245,13 +275,13 @@ def scrape_one(pw_page, site_key, list_key, category, pages, delay, verbose=True
         pw_page.wait_for_timeout(1500)
 
         if pw_page.evaluate(CAPTCHA_JS):
-            raise RuntimeError(
+            raise CaptchaError(
                 f"遇到验证码：{url}\n"
                 f"  → 用 --headful 重跑，手动过一次验证码，浏览器配置会保留在 --profile 目录里。"
             )
 
         try:
-            pw_page.wait_for_selector('[id^="gridItemRoot"], .zg-grid-general-faceout', timeout=20000)
+            pw_page.wait_for_selector(ITEM_SEL, timeout=20000)
         except Exception:
             raise RuntimeError(
                 f"页面没有榜单元素：{url}\n"
@@ -273,30 +303,72 @@ def scrape_one(pw_page, site_key, list_key, category, pages, delay, verbose=True
     return [dedup[k] for k in sorted(dedup)]
 
 
-def scrape(site_key, list_key, categories, pages, delay, headful, profile_dir, verbose=True):
-    from playwright.sync_api import sync_playwright
+def desktop_user_agent(browser):
+    """
+    用浏览器自己的 UA，只把 HeadlessChrome 换成 Chrome。
 
+    不要写死 UA 字符串。Chrome 除了 UA 还会发一组 Client Hints 头
+    （sec-ch-ua / sec-ch-ua-platform），它们取自真实内核版本和真实操作系统，
+    Playwright 不会跟着你覆盖的 UA 一起改。原先写死的
+    "Windows NT 10.0 ... Chrome/124" 跑在 Linux runner 的新内核上，两边对不上——
+    这比不改还像机器人。
+    """
+    page = browser.new_page()
+    try:
+        ua = page.evaluate("() => navigator.userAgent")
+    finally:
+        page.close()
+    return ua.replace("HeadlessChrome/", "Chrome/")
+
+
+def warm_up(pw_page, cfg, verbose=True):
+    """
+    先走一趟首页拿到正常的 session cookie，再去榜单页。
+
+    冷启动直接打 /gp/bestsellers/——没有 cookie、没有 referer——是很典型的机器人
+    特征。首页这一跳只花一两秒，换来后续请求看起来像一次正常会话。
+    """
+    if verbose:
+        print("    预热首页 …", file=sys.stderr)
+    pw_page.goto(f"https://{cfg['domain']}/", wait_until="domcontentloaded", timeout=60000)
+    pw_page.wait_for_timeout(1500)
+    if pw_page.evaluate(CAPTCHA_JS):
+        # 首页就被拦，榜单页不会有任何机会，直接让外层换上下文重来
+        raise CaptchaError(f"首页就遇到验证码：{cfg['domain']}")
+
+
+def scrape_session(pw, site_key, list_key, categories, pages, delay, headful,
+                   profile_dir, verbose=True):
+    """跑完整的一轮。撞验证码就抛 CaptchaError，由 scrape() 决定要不要重来。"""
     cfg = SITES[site_key]
     results = {}
-    with sync_playwright() as pw:
-        launch_kw = dict(headless=not headful)
-        if profile_dir:
-            ctx = pw.chromium.launch_persistent_context(str(profile_dir), **launch_kw)
-            browser = None
-        else:
-            browser = pw.chromium.launch(**launch_kw)
-            ctx = browser.new_context(
-                locale=cfg["lang"].replace("_", "-"),
-                user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
-                viewport={"width": 1440, "height": 900},
-            )
-        # 强制站点母语：必须用 cookie，?language= 参数无效
-        ctx.add_cookies([{
-            "name": cfg["lang_cookie"], "value": cfg["lang"],
-            "domain": "." + cfg["domain"].replace("www.", ""), "path": "/",
-        }])
+
+    launch_kw = dict(headless=not headful, args=LAUNCH_ARGS)
+    if profile_dir:
+        ctx = pw.chromium.launch_persistent_context(str(profile_dir), **launch_kw)
+        browser = None
+    else:
+        browser = pw.chromium.launch(**launch_kw)
+        ctx = browser.new_context(
+            locale=cfg["lang"].replace("_", "-"),
+            user_agent=desktop_user_agent(browser),
+            viewport={"width": 1440, "height": 900},
+        )
+
+    try:
+        # 强制站点母语：必须用 cookie，?language= 参数无效。
+        # i18n-prefs 同理锁定币种：Amazon 会按访问者 IP 把 JP 站价格换算成当地货币，
+        # 而入库时 currency 取的是配置里的常量。不锁死的话，换个地区跑就会把美元
+        # 数字写进标着 JPY 的序列里——数值差两个数量级，而且一声不吭。
+        domain = "." + cfg["domain"].replace("www.", "")
+        ctx.add_cookies([
+            {"name": cfg["lang_cookie"], "value": cfg["lang"], "domain": domain, "path": "/"},
+            {"name": "i18n-prefs", "value": cfg["currency"], "domain": domain, "path": "/"},
+        ])
         page = ctx.new_page()
+
+        warm_up(page, cfg, verbose)
+        time.sleep(delay)
 
         for i, cat in enumerate(categories):
             if verbose:
@@ -304,11 +376,42 @@ def scrape(site_key, list_key, categories, pages, delay, headful, profile_dir, v
             results[cat] = scrape_one(page, site_key, list_key, cat, pages, delay, verbose)
             if i < len(categories) - 1:
                 time.sleep(delay)
-
+    finally:
         ctx.close()
         if browser:
             browser.close()
     return results
+
+
+def scrape(site_key, list_key, categories, pages, delay, headful, profile_dir,
+           retries=CAPTCHA_RETRIES, verbose=True):
+    """
+    外层重试：每一轮都是全新的浏览器上下文（新指纹、空 cookie），中间拉开间隔。
+
+    重试是整轮重来——抓到第三个类目才撞验证码，也从第一个重抓。定时任务一次就
+    一两个类目，重抓的代价远小于一整天没有数据。
+    """
+    from playwright.sync_api import sync_playwright
+
+    last_err = None
+    with sync_playwright() as pw:
+        for attempt in range(retries + 1):
+            if attempt:
+                wait = CAPTCHA_BACKOFF[min(attempt - 1, len(CAPTCHA_BACKOFF) - 1)]
+                print(f"  撞到验证码，{wait}s 后换一套浏览器上下文重试"
+                      f"（第 {attempt}/{retries} 次）…", file=sys.stderr)
+                time.sleep(wait)
+            try:
+                return scrape_session(pw, site_key, list_key, categories, pages,
+                                      delay, headful, profile_dir, verbose)
+            except CaptchaError as e:
+                last_err = e
+
+    raise CaptchaError(
+        f"重试 {retries} 次仍被验证码挡住。最后一次：{last_err}\n"
+        f"  → 本地：加 --headful 手动过一次验证码，配合 --profile 保留浏览器配置。\n"
+        f"  → GitHub Actions：数据中心 IP 被盯上了，只能让 runner 走住宅代理出网。"
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -567,6 +670,8 @@ def main():
     ap.add_argument("--headful", action="store_true", help="显示浏览器窗口（过验证码、调试用）")
     ap.add_argument("--profile", default=None,
                     help="持久化浏览器配置目录。过一次验证码后复用，可显著降低再次触发概率")
+    ap.add_argument("--retries", type=int, default=CAPTCHA_RETRIES,
+                    help=f"撞验证码后重试几轮，每轮换一套新浏览器上下文（默认 {CAPTCHA_RETRIES}，0 = 不重试）")
     ap.add_argument("--csv", action="store_true", help="同时输出 CSV")
     ap.add_argument("--push", action="store_true",
                     help="抓完推送到 Supabase（需同目录 .env 配置 SUPABASE_URL / SUPABASE_SERVICE_KEY）")
@@ -588,12 +693,12 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     snap_dir = out / "snapshots"
-    ts = dt.datetime.utcnow()
+    ts = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
 
     print(f"抓取 {args.site} / {LISTS[args.list_key]['label']} / {len(args.category)} 个类目 …", file=sys.stderr)
     try:
         data = scrape(args.site, args.list_key, args.category, args.pages,
-                      args.delay, args.headful, args.profile)
+                      args.delay, args.headful, args.profile, args.retries)
     except ImportError:
         print("缺少 playwright。请先执行：\n  pip install playwright openpyxl\n  playwright install chromium",
               file=sys.stderr)
