@@ -1,34 +1,30 @@
 # amzrank
 
-Amazon 榜单抓取 + 趋势看板。抓 Best Sellers / Movers & Shakers / New Releases，存快照、算排名变动、出 Excel，再推到 Supabase 用网页看趋势。
+Amazon 美/日/德/英公开榜单的快照与排名变动工具。Playwright 采集 Best Sellers / Movers & Shakers / New Releases，保存 JSON 快照、生成 Excel，并可推送到使用者自有 Supabase 查看趋势。
 
-**在线看板：** https://fuzzylogic112.github.io/amzrank-web/
-
----
+只处理公开榜单页。使用时须遵守 Amazon 服务条款、robots.txt、频率限制和当地法律；遇到登录、验证码、访问限制或条款不允许时应停止自动访问，不得绕过限制。榜单是时点快照，不保证完整性、持续可用性或选品结果。
 
 ## 它解决什么
 
-做跨境选品时，光看某天的榜单没用——**有价值的是排名怎么变的**。今天冲进 Top 20 的品，是持续爬升还是昙花一现，只有连续快照才看得出来。
-
-所以这个工具的重点不是"抓一次"，而是**每天抓、存快照、自动对比**。
+单日榜单难以区分持续爬升和短期波动。本工具保存连续快照并比较排名变化，供人工复核；它可以由使用者自行定时运行。仓库内 `daily-scrape.yml` 为实验性定时 workflow：UTC 01:00 触发、默认只跑日本站 electronics 2 页，不是四站全量；GitHub Actions 数据中心 IP 可能被 Amazon 验证码或访问策略拦截。workflow 存在不等于每次运行成功，也不构成每日更新承诺。
 
 ## 链路
 
-```
-Playwright 抓榜单  →  JSON 快照 + Excel  →  Supabase  →  网页看板
-   amzrank.py         amzrank_out/      supabase_push.py   index.html
+```text
+Playwright 采集公开榜单 -> JSON 快照 + Excel -> Supabase（可选） -> 网页看板
+      amzrank.py              amzrank_out/       supabase_push.py      index.html
 ```
 
 ## 能力
 
 | | |
 |---|---|
-| **多站点** | 美国 · 日本 · 德国 · 英国（各站语言 cookie 不同，已分别处理） |
-| **三种榜单** | Best Sellers（畅销） · Movers & Shakers（飙升） · New Releases（新品） |
-| **多类目批量** | 一次抓多个类目，输出到同一个 Excel 的多个 sheet |
-| **历史快照** | 每次抓取存一份 JSON，`--diff` 自动与上次对比出排名变动 |
-| **Excel 输出** | openpyxl 生成带表头样式的报表 |
-| **Windows 一键** | 三个 `.bat`：装环境 / 抓一次 / 设置每天定时抓 |
+| 多站点 | 美国、日本、德国、英国 |
+| 三种榜单 | Best Sellers、Movers & Shakers、New Releases |
+| 多类目 | 多个类目输出到同一 Excel 的多个 sheet |
+| 历史快照 | 保存 JSON；`--diff` 与上次快照比较排名变动 |
+| Excel | openpyxl 生成带表头样式的报表 |
+| Windows | `scraper/` 下提供装环境、运行一次和设置定时的 `.bat` 脚本 |
 
 ## 快速开始
 
@@ -39,71 +35,55 @@ playwright install chromium
 ```
 
 ```bash
-# 日本站 家電＆カメラ Top 100
 python amzrank.py --site jp --category electronics
-
-# 一次抓多个类目
 python amzrank.py --site jp --category electronics kitchen beauty
-
-# 抓飙升榜，并与上次快照对比
 python amzrank.py --site us --category electronics --list movers --diff
-
-# 只抓第 1 页（Top 50）
 python amzrank.py --site de --category electronics --pages 1
-
-# 看有哪些常用类目 slug
 python amzrank.py --list-categories
 ```
 
-**Windows 用户**可以直接双击 `scraper/` 下的三个 bat，不用碰命令行。
+运行前请先确认目标页面、频率和当前条款允许该访问方式。
 
 ## 推到 Supabase（可选）
 
-看板的数据源。不需要看板的话可以跳过，抓取和 Excel 输出不依赖它。
+看板需自建：使用者要准备自己的 Supabase 项目、表结构、RLS 与登录账号。作者的公开实例当前暂停，不提供在线演示或演示账号；本地快照和 Excel 输出不依赖 Supabase。
 
 ```bash
 cd scraper
-cp .env.example .env    # 然后填入自己的值
+cp .env.example .env    # 填入自己的值
 python supabase_push.py
 ```
 
-> ### ⚠️ 关于 `SUPABASE_SERVICE_KEY`
->
-> 这是 **service_role** 密钥，**绕过 RLS（行级安全）**，是整个项目里权限最高的东西。
->
-> **只能放在本机的 `.env` 里。** 绝不能写进前端代码，绝不能提交到仓库。`.gitignore` 已经挡了 `.env`，但请自己再确认一次。
->
-> 前端 `index.html` 里用的是 `sb_publishable_` 开头的**可公开密钥**，那个是设计上就要暴露在浏览器里的，靠 RLS 保护——**所以务必确认你的 Supabase 表开了 RLS**，否则任何人拿到那个 key 就能读你的库。
+> **密钥警告：** `SUPABASE_SERVICE_KEY` 是绕过 RLS 的 service_role 密钥，只能放在本机 `.env`，绝不能写进前端或提交到仓库。前端可公开密钥仍须依赖正确配置的 RLS；使用前请确认自己的表已开启并正确设置 RLS。
 
 ## 演示数据
 
-`gen_fake_august.py` 会生成一批**虚构的历史快照**推到 Supabase，用途是在真实数据还没攒够时先把趋势图跑起来看看效果。
+`gen_fake_august.py` 用于生成虚构历史快照，以在真实快照不足时检查趋势图效果。
 
-- 标记方式：`scraped_at` 早于 2026-09-01 的都是虚构的（真实抓取从那天才开始）
-- 插入的 snapshot id 记在 `amzrank_out/synthetic_snapshots.json`
-- 一键清除：`python remove_synthetic_data.py`
-
-**别把虚构数据当真实结论用。**
+- README 原标记规则：`scraped_at` 早于 2026-09-01 的快照为虚构数据。
+- 插入记录：`amzrank_out/synthetic_snapshots.json`。
+- 清除脚本：`python remove_synthetic_data.py`。
+- **当前界面本身不标记、也不过滤虚构数据**：若库里仍有 2026-09-01 前的虚构快照，登录后会与真实快照混在下拉和趋势图中。虚构数据不能当作真实排名、趋势或选品结论；对外展示前必须先清除并核对。
 
 ## 目录
 
-```
+```text
 .
-├── index.html                  # 看板前端（GitHub Pages 入口）
+├── index.html
 └── scraper/
-    ├── amzrank.py              # 抓取主程序
-    ├── supabase_push.py        # 推送到 Supabase（只用标准库）
-    ├── gen_fake_august.py      # 生成演示用虚构数据
-    ├── remove_synthetic_data.py# 清除虚构数据
+    ├── amzrank.py
+    ├── supabase_push.py
+    ├── gen_fake_august.py
+    ├── remove_synthetic_data.py
     ├── requirements.txt
     ├── .env.example
-    └── *.bat                   # Windows 一键脚本
+    └── *.bat
 ```
 
-## 合规提醒
+## 合规与限制
 
-抓取行为受 Amazon 服务条款约束，各地法规也不同。**本项目仅供学习与研究**，请自行控制抓取频率、遵守 robots.txt 与当地法律。因使用本工具产生的后果由使用者自负。
+本项目仅供学习与研究。Amazon 页面结构、条款和访问策略可能变化，采集可能失败或数据不完整。使用者须自行控制频率、遵守条款与法律，并在登录、验证码或访问限制出现时停止；本项目不提供绕过限制的方法。所有选品和平台动作都须人工审核。
 
 ## License
 
-MIT
+MIT，见 [`LICENSE`](LICENSE)。
