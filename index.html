@@ -165,7 +165,7 @@ svg.chart{display:block;width:100%;height:auto;overflow:visible}
       <div class="field"><label for="fSite">站点</label><select id="fSite"></select></div>
       <div class="field"><label for="fList">榜单</label><select id="fList"></select></div>
       <div class="field"><label for="fCat">类目</label><select id="fCat"></select></div>
-      <div class="field"><label for="fSnap">快照时间</label><select id="fSnap"></select></div>
+      <div class="field"><label for="fSnap">快照时间（自 2026-09-01 UTC）</label><select id="fSnap"></select></div>
       <div class="field"><label for="fCmp">对比基准</label><select id="fCmp"></select></div>
       <div class="field" style="flex:1;min-width:200px">
         <label for="q">搜索标题 / ASIN</label>
@@ -174,7 +174,7 @@ svg.chart{display:block;width:100%;height:auto;overflow:visible}
     </div>
 
     <div id="noData" class="empty hidden">
-      数据库里还没有数据。<br><br>
+      没有可显示的快照。已排除 2026-09-01 UTC 前的历史演示数据。<br><br>
       <span class="small">在你的电脑上跑一次 <code>python amzrank.py --site jp -c electronics --push</code>，刷新即可看到。</span>
     </div>
 
@@ -261,9 +261,11 @@ async function boot(){
 }
 
 // ---------------------------------------------------------------- 数据加载
+// Same cutoff as scraper/remove_synthetic_data.py. This excludes legacy fixtures only.
+const snapshotCutoff = "2026-09-01T00:00:00Z";
 async function loadCombos(){
   const { data, error } = await sb.from("latest_snapshots")
-    .select("site,list_type,category,scraped_at,currency");
+    .select("site,list_type,category,scraped_at,currency").gte("scraped_at",snapshotCutoff);
   if (error) return fail(error);
   S.combos = data || [];
   if (!S.combos.length){ $("noData").classList.remove("hidden"); return; }
@@ -296,7 +298,7 @@ async function loadSnapshots(){
   const site=$("fSite").value, lt=$("fList").value, cat=$("fCat").value;
   if(!site||!lt||!cat) return;
   const { data, error } = await sb.from("snapshots")
-    .select("id,scraped_at,item_count,currency")
+    .select("id,scraped_at,item_count,currency").gte("scraped_at",snapshotCutoff)
     .eq("site",site).eq("list_type",lt).eq("category",cat)
     .order("scraped_at",{ascending:false}).limit(90);
   if (error) return fail(error);
@@ -477,7 +479,7 @@ async function togglePick(asin, cb){
 
 async function loadHistory(asin){
   const { data, error } = await sb.from("asin_history")
-    .select("asin,rank,scraped_at,price,title")
+    .select("asin,rank,scraped_at,price,title").gte("scraped_at",snapshotCutoff)
     .eq("asin",asin).eq("site",$("fSite").value)
     .eq("list_type",$("fList").value).eq("category",$("fCat").value)
     .order("scraped_at");

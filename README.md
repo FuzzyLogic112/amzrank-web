@@ -1,4 +1,10 @@
-# amzrank
+# AMZRank · Amazon 榜单快照与排名追踪
+
+[打开三日排名演示](https://fuzzylogic112.github.io/amzrank-web/demo.html) · [本地运行](#快速开始) · [采集代码](scraper/amzrank.py)
+
+**收纳包从第 21 名升到第 13 名，值得跟进吗？** 在虚构演示中切换到第一天，会发现它仍低于起点。公开演示独立运行，无需账号。原在线数据库实例暂停。
+
+## 项目范围
 
 Amazon 美/日/德/英公开榜单的快照与排名变动工具。Playwright 采集 Best Sellers / Movers & Shakers / New Releases，保存 JSON 快照、生成 Excel，并可推送到使用者自有 Supabase 查看趋势。
 
@@ -46,7 +52,7 @@ python amzrank.py --list-categories
 
 ## 推到 Supabase（可选）
 
-看板需自建：使用者要准备自己的 Supabase 项目、表结构、RLS 与登录账号。作者的公开实例当前暂停，不提供在线演示或演示账号；本地快照和 Excel 输出不依赖 Supabase。
+看板需自建：使用者要准备自己的 Supabase 项目、表结构、RLS 与登录账号。作者的公开实例当前暂停，不提供数据库演示账号；本地快照和 Excel 输出不依赖 Supabase。
 
 ```bash
 cd scraper
@@ -60,10 +66,10 @@ python supabase_push.py
 
 `gen_fake_august.py` 用于生成虚构历史快照，以在真实快照不足时检查趋势图效果。
 
-- README 原标记规则：`scraped_at` 早于 2026-09-01 的快照为虚构数据。
+- 历史样本规则：`scraped_at` 早于 2026-09-01 的快照为虚构数据。
 - 插入记录：`amzrank_out/synthetic_snapshots.json`。
 - 清除脚本：`python remove_synthetic_data.py`。
-- **当前界面本身不标记、也不过滤虚构数据**：若库里仍有 2026-09-01 前的虚构快照，登录后会与真实快照混在下拉和趋势图中。虚构数据不能当作真实排名、趋势或选品结论；对外展示前必须先清除并核对。
+- 看板的站点、快照与商品历史查询均排除 2026-09-01 00:00 UTC 前的历史虚构样本。日期过滤无法识别其他时间的虚构记录，发布前仍须核对来源。独立演示不读取数据库。
 
 ## 目录
 
@@ -87,3 +93,6 @@ python supabase_push.py
 ## License
 
 MIT，见 [`LICENSE`](LICENSE)。
+
+---
+[查看跨境电商项目集](https://github.com/FuzzyLogic112) · [体验运营工作台](https://fuzzylogic112.github.io/xborder-workbench-demo/)

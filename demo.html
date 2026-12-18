@@ -1,0 +1,19 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AMZRank · 排名复盘</title>
+<style>body{max-width:850px;margin:7vh auto;padding:0 5%;background:#f1f6f5;color:#133838;font:16px/1.7 system-ui}article{background:white;padding:5%;border-radius:16px}select{font:inherit;padding:6px}table{width:100%;text-align:left;margin:24px 0;border-collapse:collapse}td,th{border-bottom:1px solid #dce6e2;padding:12px 2px}b,a{color:#106453}i{display:block;background:#48ac92;height:5px}small{font-weight:bold}p{max-width:42em}</style>
+<small>AMZRANK　/　虚构快照　·　美国站　·　旅行用品</small><h1>谁在持续上升？</h1>
+<article><label>第 3 日排名，对比 <select id="day"><option value="1">第 2 日</option><option value="0">第 1 日</option></select></label>
+<table><thead><tr><th>商品</th><th>基准</th><th>当前</th><th>变化</th></tr></thead><tbody id="rows"></tbody></table>
+<p id="insight" aria-live="polite"></p></article>
+<p>仅展示三个商品。变化 = 基准排名 − 当前排名，正值代表上升。快照无法证明销量、利润或变动原因。</p><a href="https://github.com/FuzzyLogic112/amzrank-web">查看采集与 Excel 工作流 ↗</a>
+<script>
+const data=[['随行保温杯',19,12,8],['收纳包',9,21,13],['折叠背包',16,16,16]];
+const day=document.querySelector('#day');
+function show(){
+ document.querySelector('#rows').innerHTML=data.map(([name,...r])=>{
+ const prev=r[+day.value],d=prev-r[2];
+ return '<tr><td>'+name+'</td><td>'+prev+'</td><td>'+r[2]+'</td><td><b>'+(d>0?'↑ '+d:d<0?'↓ '+(-d):'持平')+'</b><i style="width:'+Math.abs(d)*8+'%;background:'+(d<0?'#bd7546':'#48ac92')+'"></i></td></tr>';
+ }).join('');
+ document.querySelector('#insight').textContent=day.value==='1'?'收纳包单日回升 8 位。切到第 1 日，检查它是否已经恢复到起点。':'收纳包比首日仍低 4 位。保温杯从 19 到 12 再到 8，连续两次上升，值得继续跟踪。';
+}
+day.onchange=show;show();
+</script></html>
