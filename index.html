@@ -347,6 +347,8 @@ async function loadRows(){
 
 // ---------------------------------------------------------------- 计算
 function decorate(){
+  const prevRanks = new Set(S.prev.map(r=>r.rank));
+  const curRanks = new Set(S.rows.map(r=>r.rank));
   const p = new Map(S.prev.map(r=>[r.asin,r]));
   const rows = S.rows.map(r=>{
     const b = p.get(r.asin);
@@ -354,10 +356,11 @@ function decorate(){
       rankDelta: b ? b.rank - r.rank : null,
       prevRank:  b ? b.rank : null,
       priceDelta:(b && b.price!=null && r.price!=null) ? +(r.price-b.price).toFixed(2) : null,
-      isNew: S.prev.length > 0 && !b };
+      isNew: !b && prevRanks.has(r.rank),
+      uncovered: S.prev.length > 0 && !b && !prevRanks.has(r.rank) };
   });
   const cur = new Set(S.rows.map(r=>r.asin));
-  const gone = S.prev.filter(r=>!cur.has(r.asin))
+  const gone = S.prev.filter(r=>!cur.has(r.asin) && curRanks.has(r.rank))
     .map(r=>({rank:null,asin:r.asin,title:r.title,rating:null,reviews:null,price:null,
               rankDelta:null,prevRank:r.rank,priceDelta:null,isNew:false,isGone:true}));
   return rows.concat(gone);
@@ -367,7 +370,7 @@ function renderTiles(){
   const d = decorate().filter(r=>!r.isGone);
   const rated = d.filter(r=>r.rating!=null).map(r=>r.rating);
   const prices = d.filter(r=>r.price!=null).map(r=>r.price).sort((a,b)=>a-b);
-  const med = prices.length ? prices[Math.floor(prices.length/2)] : null;
+  const med = prices.length ? (prices[Math.floor((prices.length-1)/2)] + prices[Math.floor(prices.length/2)]) / 2 : null;
   const newN = d.filter(r=>r.isNew).length;
   const drops = d.filter(r=>r.priceDelta!=null && r.priceDelta<0).length;
   const sym = SYMBOL[S.currency]||"";
@@ -434,6 +437,7 @@ function renderTable(){
     const d = r.rankDelta;
     const deltaCell = r.isGone ? `<span class="badge gone">已掉榜</span>`
       : r.isNew ? `<span class="badge new">新入榜</span>`
+      : r.uncovered ? `<span class="muted">基准未覆盖</span>`
       : d==null ? `<span class="muted">—</span>`
       : d===0 ? `<span class="muted">0</span>`
       : `<span class="${d>0?"up":"down"}">${d>0?"▲":"▼"} ${Math.abs(d)}</span>`;
@@ -601,7 +605,7 @@ $("btnCsv").onclick = () => {
   const rows = decorate().map(r=>[
     r.rank ?? "", r.rankDelta ?? "", r.asin, r.title ?? "",
     r.rating ?? "", r.reviews ?? "", r.price ?? "", r.priceDelta ?? "",
-    r.isGone ? "已掉榜" : (r.isNew ? "新入榜" : "")
+    r.isGone ? "已掉榜" : (r.isNew ? "新入榜" : r.uncovered ? "基准未覆盖" : "")
   ]);
   const csv = [head, ...rows]
     .map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(",")).join("\r\n");

@@ -423,7 +423,7 @@ def snapshot_key(site, list_key, category):
 
 def save_snapshot(snap_dir, site, list_key, category, rows, ts):
     snap_dir.mkdir(parents=True, exist_ok=True)
-    f = snap_dir / f"{snapshot_key(site, list_key, category)}__{ts:%Y%m%d-%H%M}.json"
+    f = snap_dir / f"{snapshot_key(site, list_key, category)}__{ts:%Y%m%d-%H%M%S%f}.json"
     f.write_text(json.dumps(
         {"site": site, "list": list_key, "category": category,
          "scraped_at_utc": ts.isoformat(), "rows": rows},
@@ -444,11 +444,13 @@ def load_prev_snapshot(snap_dir, site, list_key, category, exclude):
 def diff_rows(prev_rows, cur_rows):
     prev = {r["asin"]: r for r in prev_rows}
     cur = {r["asin"]: r for r in cur_rows}
+    prev_ranks = {r["rank"] for r in prev_rows}
+    cur_ranks = {r["rank"] for r in cur_rows}
     out = []
     for asin, c in cur.items():
         p = prev.get(asin)
         if p is None:
-            out.append({**c, "status": "新入榜", "rank_delta": None, "price_delta": None,
+            out.append({**c, "status": "新入榜" if c["rank"] in prev_ranks else "基准未覆盖", "rank_delta": None, "price_delta": None,
                         "prev_rank": None, "prev_price": None})
         else:
             rd = p["rank"] - c["rank"]          # 正数 = 排名上升
@@ -459,7 +461,7 @@ def diff_rows(prev_rows, cur_rows):
             out.append({**c, "status": status, "rank_delta": rd, "price_delta": pd,
                         "prev_rank": p["rank"], "prev_price": p["price"]})
     for asin, p in prev.items():
-        if asin not in cur:
+        if asin not in cur and p["rank"] in cur_ranks:
             out.append({"rank": None, "asin": asin, "title": p["title"],
                         "rating": p["rating"], "reviews": p["reviews"], "price": None,
                         "status": "已掉榜", "rank_delta": None, "price_delta": None,
